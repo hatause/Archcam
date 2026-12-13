@@ -47,6 +47,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "eframe",
+ "getrandom 0.4.4",
  "image",
  "ort",
  "reqwest",

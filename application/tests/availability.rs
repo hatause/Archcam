@@ -76,3 +76,47 @@ async fn owner_exclusion_and_release() -> anyhow::Result<()> {
     tx.rollback().await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Requires migrated PostgreSQL"]
+async fn no_show_and_pause() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let db = PgPool::connect(&aitutor::env("DATABASE_URL")).await?;
+    let mut tx = db.begin().await?;
+    for mode in ["empty", "arrived", "blocked", "gap", "cancel"] {
+        let room = format!("verify-{mode}");
+        sqlx::query("INSERT INTO rooms(name) VALUES($1)")
+            .bind(&room)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO users(id) VALUES($1)")
+            .bind(&room)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO bookings(room,owner,starts,ends) VALUES($1,$1,now()-interval '13 minutes',now()+interval '20 minutes')").bind(&room).execute(&mut *tx).await?;
+        for i in 0..=80 {
+            if mode == "gap" && i == 30 {
+                continue;
+            }
+            if mode == "gap" && i == 31 {
+                continue;
+            }
+            sqlx::query("INSERT INTO camera_occupancy(room,present,confidence,seen,fault) VALUES($1,$2,0.9,now()-make_interval(secs=>$3),$4) ON CONFLICT(room) DO UPDATE SET present=excluded.present,seen=excluded.seen,fault=excluded.fault").bind(&room).bind(if mode=="arrived"&&i==50{1i16}else{0}).bind(((80-i)*10) as f64).bind((mode=="blocked"&&i==79).then_some("blocked")).execute(&mut *tx).await?;
+        }
+        if mode == "cancel" {
+            sqlx::query("UPDATE bookings SET reason='self',cancelled=now() WHERE owner=$1")
+                .bind(&room)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let n = sqlx::query_scalar::<_, i32>("SELECT cleanup_room($1)")
+            .bind(&room)
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(n, i32::from(mode == "empty"), "{mode}");
+        let blocked=sqlx::query_scalar::<_,bool>("SELECT coalesce(blocked_until>now()+interval '299 seconds',false) FROM users WHERE id=$1").bind(&room).fetch_one(&mut *tx).await?;
+        assert_eq!(blocked, mode == "cancel");
+    }
+    tx.rollback().await?;
+    Ok(())
+}

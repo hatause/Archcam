@@ -29,6 +29,45 @@ impl Stable {
         self.state
     }
 }
+#[derive(Default)]
+struct Watch {
+    last: Vec<u8>,
+    same: u32,
+}
+impl Watch {
+    fn inspect(&mut self, img: &RgbImage) -> &'static str {
+        let mut values = Vec::with_capacity(4096);
+        for y in (168..472).step_by(6) {
+            for x in (168..472).step_by(6) {
+                let [r, g, b] = img.get_pixel(x, y).0;
+                values.push(((r as u32 * 3 + g as u32 * 6 + b as u32) / 10) as u8);
+            }
+        }
+        if values == self.last {
+            self.same += 1
+        } else {
+            self.same = 0
+        }
+        let mean = values.iter().map(|&v| v as f32).sum::<f32>() / values.len() as f32;
+        let variance = values
+            .iter()
+            .map(|&v| (v as f32 - mean).powi(2))
+            .sum::<f32>()
+            / values.len() as f32;
+        let edges = values
+            .windows(2)
+            .filter(|p| p[0].abs_diff(p[1]) > 10)
+            .count();
+        self.last = values;
+        if mean < 12. || mean > 246. || variance < 36. || edges < 7 {
+            "blocked"
+        } else if self.same >= 30 {
+            "frozen"
+        } else {
+            ""
+        }
+    }
+}
 fn detect(model: &mut Session, img: &mut RgbImage, threshold: f32) -> Result<f32> {
     let mut chw = vec![0f32; 3 * 640 * 640];
     for (i, p) in img.pixels().enumerate() {
@@ -98,14 +137,26 @@ fn main() -> Result<()> {
         let mut child=ff.args(["-i",&src,"-an","-vf","fps=2,scale=640:640:force_original_aspect_ratio=decrease,pad=640:640:(ow-iw)/2:(oh-ih)/2:color=0x727272","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("Не найден FFmpeg")?;
         let mut stream = child.stdout.take().unwrap();
         let mut stable = Stable::default();
+        let mut watch = Watch::default();
         let mut bytes = vec![0; 640 * 640 * 3];
         let mut frames = 0;
         while stream.read_exact(&mut bytes).is_ok() {
             frames += 1;
             let seen = chrono::Utc::now().to_rfc3339();
             let mut img = RgbImage::from_raw(640, 640, bytes.clone()).unwrap();
-            let score = detect(&mut model, &mut img, threshold)?;
-            if let Some(state) = stable.tick(score >= threshold) {
+            let fault = watch.inspect(&img);
+            let score = if fault.is_empty() {
+                detect(&mut model, &mut img, threshold)?
+            } else {
+                0.
+            };
+            let observation = if fault.is_empty() {
+                stable.tick(score >= threshold)
+            } else {
+                stable = Stable::default();
+                Some(false)
+            };
+            if let Some(state) = observation {
                 let mut jpeg = vec![];
                 JpegEncoder::new_with_quality(&mut jpeg, 72).encode_image(&img)?;
                 let res = client
@@ -116,6 +167,7 @@ fn main() -> Result<()> {
                         ("present", (state as u8).to_string()),
                         ("confidence", score.to_string()),
                         ("seen", seen),
+                        ("fault", fault.to_string()),
                     ])
                     .header("Content-Type", "image/jpeg")
                     .body(jpeg)
@@ -126,7 +178,7 @@ fn main() -> Result<()> {
                     Ok(j) => {
                         threshold = j["threshold"].as_f64().unwrap_or(0.45) as f32;
                         if frames % 4 == 0 {
-                            println!("{room} · {} · {score:.3}", state as u8)
+                            println!("{room} · {} · {score:.3} {fault}", state as u8)
                         }
                     }
                     Err(e) => eprintln!("Кадр не принят {:?}", e.status()),
@@ -142,6 +194,18 @@ fn main() -> Result<()> {
         std::thread::sleep(Duration::from_secs(3));
     }
     Ok(())
+}
+#[test]
+fn camera_quality() {
+    let mut w = Watch::default();
+    assert_eq!(w.inspect(&RgbImage::new(640, 640)), "blocked");
+    let mut img = RgbImage::from_fn(640, 640, |x, y| Rgb([((x + y) * 4) as u8; 3]));
+    for _ in 0..30 {
+        assert_eq!(w.inspect(&img), "")
+    }
+    assert_eq!(w.inspect(&img), "frozen");
+    img.put_pixel(168, 168, Rgb([255; 3]));
+    assert_eq!(w.inspect(&img), "");
 }
 #[test]
 fn one_miss_does_not_release() {

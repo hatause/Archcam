@@ -34,6 +34,15 @@ fn conflict() -> Err {
     )
 }
 fn db(e: sqlx::Error) -> Err {
+    if e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|s| s == "P0500")
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "После отмены нужно подождать 5 минут".into(),
+        );
+    }
     if e.as_database_error().and_then(|d| d.constraint()) == Some("bookings_one_per_owner") {
         return (StatusCode::CONFLICT,"У вас уже есть активная бронь. Дождитесь её окончания или отмените её перед новой заявкой.".into());
     }
@@ -95,8 +104,19 @@ async fn rooms(
     Query(q): Query<Filter>,
 ) -> Res<Json<Vec<Room>>> {
     let who = actor(&h)?;
-    let rows=sqlx::query_as("SELECT * FROM availability(statement_timestamp(),$1,$2) WHERE (NOT $3 OR free) ORDER BY (campus=$4) DESC,name")
+    let mut rows:Vec<Room>=sqlx::query_as("SELECT v.*,c.fault,coalesce(ceil(extract(epoch from u.blocked_until-statement_timestamp()))::int,0) as wait_seconds,
+ CASE WHEN $2='admin' THEN b.id END active_id,b.arrived,to_char(b.starts AT TIME ZONE 'Asia/Almaty','HH24:MI') started
+ FROM availability(statement_timestamp(),$1,$2) v LEFT JOIN camera_occupancy c ON c.room=v.name LEFT JOIN users u ON u.id=$2
+ LEFT JOIN bookings b ON b.room=v.name AND b.cancelled IS NULL AND b.starts<=statement_timestamp() AND b.ends>statement_timestamp()
+ WHERE (NOT $3 OR (v.free AND c.fault IS NULL)) ORDER BY (campus=$4) DESC,name")
  .bind(q.minutes.clamp(1,180)).bind(who).bind(q.free).bind(q.campus).fetch_all(&a.db).await.map_err(db)?;
+    for r in &mut rows {
+        if r.fault.is_some() {
+            r.free = false;
+            r.camera = None;
+        }
+        r.wait_seconds = r.wait_seconds.max(0);
+    }
     Ok(Json(rows))
 }
 async fn lock(tx: &mut Transaction<'_, Postgres>, name: &str) -> Res<()> {
@@ -120,7 +140,18 @@ async fn book(State(a): State<App>, h: HeaderMap, Json(q): Json<Filter>) -> Res<
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    let id=sqlx::query_scalar::<_,i64>("INSERT INTO bookings(room,owner,starts,ends) SELECT name,$1,statement_timestamp(),statement_timestamp()+make_interval(mins=>$2) FROM availability(statement_timestamp(),$2,$1) WHERE name=$3 AND free RETURNING id")
+    let wait=sqlx::query_scalar::<_,i32>("SELECT coalesce(ceil(extract(epoch from blocked_until-clock_timestamp()))::int,0) FROM users WHERE id=$1 FOR UPDATE").bind(&who).fetch_one(&mut *tx).await.map_err(db)?;
+    if wait > 0 {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "После отмены новая бронь через {} мин {} сек.",
+                wait / 60,
+                wait % 60
+            ),
+        ));
+    }
+    let id=sqlx::query_scalar::<_,i64>("INSERT INTO bookings(room,owner,starts,ends) SELECT name,$1,statement_timestamp(),statement_timestamp()+make_interval(mins=>$2) FROM availability(statement_timestamp(),$2,$1) WHERE name=$3 AND free AND NOT EXISTS(SELECT 1 FROM camera_occupancy WHERE room=$3 AND fault IS NOT NULL) RETURNING id")
  .bind(who).bind(q.minutes).bind(q.room).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(conflict)?;
     tx.commit().await.map_err(db)?;
     Ok(Json(json!({"id":id})))
@@ -131,7 +162,13 @@ async fn cancel(
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Res<Json<Value>> {
     let mut tx = a.db.begin().await.map_err(db)?;
-    let n=sqlx::query("UPDATE bookings SET cancelled=clock_timestamp() WHERE id=$1 AND owner=$2 AND cancelled IS NULL AND ends>clock_timestamp()").bind(id).bind(actor(&h)?).execute(&mut *tx).await.map_err(db)?.rows_affected();
+    let who = actor(&h)?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(&who)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let n=sqlx::query("UPDATE bookings SET cancelled=clock_timestamp(),reason='self' WHERE id=$1 AND owner=$2 AND cancelled IS NULL AND ends>clock_timestamp()").bind(id).bind(who).execute(&mut *tx).await.map_err(db)?.rows_affected();
     if n == 0 {
         return Err(bad("Активная бронь не найдена"));
     }
@@ -244,6 +281,7 @@ struct Observation {
     present: i16,
     confidence: f32,
     seen: DateTime<Utc>,
+    fault: Option<String>,
 }
 async fn camera(
     State(a): State<App>,
@@ -263,8 +301,8 @@ async fn camera(
     }
     let mut tx = a.db.begin().await.map_err(db)?;
     lock(&mut tx, &q.room).await?;
-    let n=sqlx::query("INSERT INTO camera_occupancy AS c SELECT $1,$2,$3,$4::timestamptz WHERE $4 BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()+interval '2 seconds' ON CONFLICT(room) DO UPDATE SET present=excluded.present,confidence=excluded.confidence,seen=excluded.seen WHERE excluded.seen>c.seen")
- .bind(&q.room).bind(q.present).bind(q.confidence).bind(q.seen).execute(&mut *tx).await.map_err(db)?.rows_affected();
+    let n=sqlx::query("INSERT INTO camera_occupancy AS c(room,present,confidence,seen,fault) SELECT $1,$2,$3,$4::timestamptz,$5 WHERE $4 BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()+interval '2 seconds' ON CONFLICT(room) DO UPDATE SET fault=excluded.fault,present=excluded.present,confidence=excluded.confidence,seen=excluded.seen WHERE excluded.seen>c.seen")
+ .bind(&q.room).bind(q.present).bind(q.confidence).bind(q.seen).bind(q.fault.filter(|f|!f.is_empty())).execute(&mut *tx).await.map_err(db)?.rows_affected();
     if n == 0 {
         return Err(bad("Устаревший кадр"));
     }
@@ -301,6 +339,28 @@ async fn frame(
         img,
     ))
 }
+async fn release(
+    State(a): State<App>,
+    h: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Res<Json<Value>> {
+    if !key(&h, "ADMIN_KEY") {
+        return Err(deny());
+    }
+    let n=sqlx::query("UPDATE bookings SET cancelled=clock_timestamp(),reason=CASE WHEN owner='admin' THEN 'self' ELSE 'admin' END WHERE id=$1 AND cancelled IS NULL AND ends>clock_timestamp()").bind(id).execute(&a.db).await.map_err(db)?.rows_affected();
+    if n == 0 {
+        return Err(bad("Бронь уже завершена"));
+    }
+    Ok(Json(json!({"released":id})))
+}
+async fn stats(
+    State(a): State<App>,
+    h: HeaderMap,
+    Query(q): Query<Filter>,
+) -> Res<Json<Vec<(i32, i32, i64, i64)>>> {
+    admin(&h)?;
+    Ok(Json(sqlx::query_as("SELECT extract(isodow FROM minute AT TIME ZONE 'Asia/Almaty')::int,extract(hour FROM minute AT TIME ZONE 'Asia/Almaty')::int,count(*) FILTER(WHERE occupied),count(*) FROM activity WHERE minute>now()-interval '28 days' AND ($1='' OR room=$1) GROUP BY 1,2").bind(q.room).fetch_all(&a.db).await.map_err(db)?))
+}
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -322,7 +382,16 @@ async fn main() -> anyhow::Result<()> {
                 .retain(|_, v| v.0.elapsed() < Duration::from_secs(20));
         }
     });
+    let db = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e)=sqlx::query("SELECT cleanup_room(room) FROM bookings WHERE cancelled IS NULL AND ends>now() AND NOT arrived AND starts<=now()-interval '12 min' ORDER BY room").execute(&db).await{eprintln!("cleanup {e}")}
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
     let app = Router::new()
+        .route("/release/{id}", post(release))
+        .route("/analytics", get(stats))
         .route("/health", get(|| async { "ok" }))
         .route("/rooms", get(rooms))
         .route("/bookings", post(book))

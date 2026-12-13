@@ -90,22 +90,23 @@ impl Client {
  let mut lines=vec![];
  for row in data.as_array().context("Формат API")?{
  let name=row["name"].as_str().unwrap_or("");
- if mine{if let Some(id)=row["mine"].as_i64(){lines.push(format!("{name} до {} · /cancelbook {id}",row["booking"].as_str().unwrap_or("")))}}
+ if mine{if let Some(id)=row["mine"].as_i64(){lines.push(format!("{name} до {} · После отмены пауза 5 минут. /cancelbook {id}",row["booking"].as_str().unwrap_or("")))}}
  else if row["free"]==true && row["campus"].as_str().unwrap_or("").to_lowercase().starts_with(&campus)&&name.trim_start_matches(|c:char|!c.is_ascii_digit()).starts_with(floor){
  lines.push(format!("{name} · /book {m} {name}"))}
  }
+ if mine && let Some(n)=data[0]["wait_seconds"].as_i64().filter(|n|*n>0){lines.push(format!("До новой брони {} мин {} сек.",n/60,n%60));}
  if lines.is_empty(){return Ok(if mine{"Нет активных броней"}else{"Нет подходящих кабинетов"}.into())}
  Ok(lines.join("\n"))}
  "/book"=>{
  let m=args.next().and_then(|s|s.parse::<i32>().ok()).context("/book 80 A-101")?;
  let name=args.collect::<Vec<_>>().join(" ");
  let row=self.call(user,Method::POST,"/bookings",json!({"room":name,"minutes":m})).await.map_err(|e|if e.to_string().contains("активная бронь"){anyhow::anyhow!("{e} Посмотреть бронь — /mine")}else{e})?;
- Ok(format!("{name} забронирован на {m} мин. Отменить /cancelbook {}",row["id"]))}
- "/cancelbook"|"/cancel"=>{
- let id=args.next().and_then(|s|s.parse::<i64>().ok()).context("Укажите номер брони из /mine")?;
+ Ok(format!("{name} забронирован на {m} мин. После отмены пауза 5 минут. /cancelbook {}",row["id"]))}
+ "/cancelbook"|"/cancel"|"Отменить"=>{
+ let id=args.next().and_then(|s|s.trim_start_matches('№').parse::<i64>().ok()).context("Укажите номер брони из /mine")?;
  self.call(user,Method::DELETE,&format!("/bookings/{id}"),Value::Null).await?;
- Ok("Бронь отменена".into())}
- _=>Ok("Айтутор · Алматы\nНа одного пользователя — одна активная бронь.\n/free 80 — свободны следующие 80 минут\n/find 30 A 2 — корпус A, этаж 2\n/book 80 A-201 — занять сейчас\n/mine — мои брони\n/cancelbook 12 — отменить бронь №12\nАдминистратору — отправьте расписание XLSX или XLS.".into())
+ Ok("Бронь отменена. Следующая бронь доступна через 5 минут.".into())}
+ _=>Ok("Айтутор · Алматы\nОдна активная бронь. После отмены действует пауза 5 минут. Если аудитория остаётся пустой 12 минут по данным камеры, бронь снимается.\n/free 80 — свободны следующие 80 минут\n/find 30 A 2 — корпус A, этаж 2\n/book 80 A-201 — занять сейчас\n/mine — мои брони\n/cancelbook 12 — отменить бронь №12\nАдминистратору — отправьте расписание XLSX или XLS.".into())
  }
     }
 }
@@ -134,12 +135,18 @@ async fn main() -> Result<()> {
         let c = c.clone();
         async move {
             let text = c.handle(&bot, &msg).await.unwrap_or_else(|e| e.to_string());
-            let keys = KeyboardMarkup::new([[
+            let mut keys = KeyboardMarkup::new([[
                 KeyboardButton::new("/free 80"),
                 KeyboardButton::new("/free 30"),
                 KeyboardButton::new("/mine"),
             ]])
             .resize_keyboard();
+            if msg.chat.is_private()
+                && let Some((_, number)) = text.rsplit_once("/cancelbook ")
+                && let Ok(id) = number.parse::<i64>()
+            {
+                keys = keys.append_row([KeyboardButton::new(format!("Отменить №{id}"))]);
+            }
             let chars: Vec<char> = text.chars().collect();
             for chunk in chars.chunks(1800) {
                 bot.send_message(msg.chat.id, chunk.iter().collect::<String>())

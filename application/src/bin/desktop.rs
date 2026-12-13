@@ -15,6 +15,8 @@ enum Task {
     Poll(i32, String),
     Book(String, i32),
     Cancel(i64),
+    Release(i64),
+    Stats(String),
     Threshold(String, f32),
     Read,
     Write(Vec<Lesson>),
@@ -24,6 +26,7 @@ enum Event {
     Frame(String, Option<egui::ColorImage>),
     Schedule(Vec<Lesson>),
     Message(String),
+    Stats(String, Vec<(i32, i32, i64, i64)>),
 }
 fn checked(r: Response) -> anyhow::Result<Response> {
     if !r.status().is_success() {
@@ -87,6 +90,21 @@ fn worker(rx: Receiver<Task>, tx: Sender<Event>, admin: bool) {
                     post("bookings", json!({"room":room,"minutes":minutes}))?;
                     send(Event::Message("Бронь подтверждена".into()))
                 }
+                Task::Release(id) => {
+                    post(&format!("release/{id}"), json!({}))?;
+                    send(Event::Message("Бронь снята администратором".into()))
+                }
+                Task::Stats(room) => {
+                    let rows = checked(
+                        client
+                            .get(format!("{url}/analytics"))
+                            .bearer_auth(&key)
+                            .query(&[("room", &room)])
+                            .send()?,
+                    )?
+                    .json()?;
+                    send(Event::Stats(room, rows))
+                }
                 Task::Cancel(id) => {
                     checked(
                         client
@@ -94,7 +112,7 @@ fn worker(rx: Receiver<Task>, tx: Sender<Event>, admin: bool) {
                             .bearer_auth(&key)
                             .send()?,
                     )?;
-                    send(Event::Message("Бронь отменена".into()))
+                    send(Event::Message("Бронь отменена. Пауза 5 минут.".into()))
                 }
                 Task::Threshold(room, threshold) => {
                     post("threshold", json!({"room":room,"threshold":threshold}))?;
@@ -139,7 +157,12 @@ struct Desk {
     online: Option<Instant>,
     message: String,
     confirm: bool,
+    release: Option<(i64, String, bool)>,
+    level: String,
+    stats: Vec<(i32, i32, i64, i64)>,
+    scope: String,
 }
+include!("../views.rs");
 fn stamp(n: i32) -> String {
     format!("{:02}:{:02}", n / 60, n % 60)
 }
@@ -172,6 +195,13 @@ impl Desk {
         ui.add_space(18.);
         let live =
             self.online.is_some_and(|t| t.elapsed().as_secs() < 5) && self.minutes == self.loaded;
+        let wait = self.rooms.first().map_or(0, |r| r.wait_seconds);
+        if wait > 0 {
+            ui.colored_label(
+                GOLD,
+                format!("До следующей брони {}:{:02}", wait / 60, wait % 60),
+            );
+        }
         let current = self.rooms.iter().find(|r| r.mine.is_some()).cloned();
         if let Some(r) = &current {
             ui.horizontal(|ui| {
@@ -187,7 +217,7 @@ impl Desk {
                     && ui.button("Отменить бронь").clicked()
                     && let Some(id) = r.mine
                 {
-                    self.send(Task::Cancel(id));
+                    self.release = Some((id, r.name.clone(), false));
                     self.update_now();
                 }
             });
@@ -236,6 +266,7 @@ impl Desk {
                                         Some(1) => "1 · человек",
                                         Some(_) => "0 · пусто",
                                         _ if r.stale => "нет сигнала",
+                                        _ if r.fault.is_some() => status(&r).0,
                                         _ => "—",
                                     },
                                     r.booking.as_deref().unwrap_or("—")
@@ -244,12 +275,12 @@ impl Desk {
                             ui.vertical(|ui| {
                                 if let Some(id) = r.mine {
                                     if ui.button("Отменить бронь").clicked() {
-                                        self.send(Task::Cancel(id));
+                                        self.release = Some((id, r.name.clone(), false));
                                         self.update_now()
                                     }
                                 } else if ui
                                     .add_enabled(
-                                        live && r.free && current.is_none(),
+                                        live && r.free && current.is_none() && wait == 0,
                                         egui::Button::new("Забронировать")
                                             .min_size(Vec2::new(144., 34.)),
                                     )
@@ -307,10 +338,14 @@ impl Desk {
                 if let Some(r) = self.rooms.iter().find(|r| r.name == self.selected) {
                     ui.heading(&r.name);
                     ui.label(
-                        T::new(match r.camera {
-                            Some(1) => "1   Человек в кадре",
-                            Some(_) => "0   Пусто",
-                            _ => "Нет данных",
+                        T::new(if r.stale || r.fault.is_some() {
+                            status(r).0
+                        } else {
+                            match r.camera {
+                                Some(1) => "1   Человек в кадре",
+                                Some(_) => "0   Пусто",
+                                _ => "Нет данных",
+                            }
                         })
                         .color(GOLD)
                         .size(18.),
@@ -448,6 +483,7 @@ impl eframe::App for Desk {
                     self.confirm = false;
                     self.message = "Расписание загружено".into()
                 }
+                Event::Stats(room, rows) if room == self.scope => self.stats = rows,
                 Event::Message(s) => self.message = s,
                 _ => {}
             }
@@ -475,11 +511,20 @@ impl eframe::App for Desk {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(T::new("Айтутор").size(30.).strong().color(GOLD));
+                    ui.label(T::new("Айтутор").size(23.).strong().color(GOLD));
                     ui.add_space(28.);
-                    for (i, s) in ["Аудитории", "Камеры", "Расписание"].iter().enumerate()
+                    for (i, s) in [
+                        "Аудитории",
+                        "Камеры",
+                        "Расписание",
+                        "Карта",
+                        "Брони",
+                        "Аналитика",
+                    ]
+                    .iter()
+                    .enumerate()
                     {
-                        if i == 1 && !self.admin {
+                        if (i == 1 || i >= 4) && !self.admin {
                             continue;
                         }
                         if ui
@@ -488,7 +533,9 @@ impl eframe::App for Desk {
                         {
                             self.tab = i;
                             self.update_now();
-                            if i == 2 {
+                            if i == 5 {
+                                self.send(Task::Stats(self.scope.clone()));
+                            } else if i == 2 {
                                 self.send(Task::Read)
                             } else if i == 1
                                 && self.selected.is_empty()
@@ -526,9 +573,40 @@ impl eframe::App for Desk {
                     });
                     ui.add_space(10.);
                 }
+                if let Some((id, room, force)) = self.release.clone() {
+                    egui::Modal::new("release".into()).show(ctx, |ui| {
+                        ui.heading(format!("Снять бронь №{id} · {room}?"));
+                        ui.label(if force {
+                            "Административное снятие. Паузы для владельца нет."
+                        } else {
+                            "Новую бронь можно будет оформить через 5 минут."
+                        });
+                        ui.label("Камера и расписание продолжат действовать.");
+                        ui.horizontal(|ui| {
+                            if ui.button("Оставить").clicked() {
+                                self.release = None
+                            }
+                            if ui
+                                .add_enabled(live, egui::Button::new("Снять бронь"))
+                                .clicked()
+                            {
+                                self.send(if force {
+                                    Task::Release(id)
+                                } else {
+                                    Task::Cancel(id)
+                                });
+                                self.release = None;
+                                self.update_now()
+                            }
+                        });
+                    });
+                }
                 match self.tab {
                     0 => self.list(ui),
                     1 => self.cameras(ui),
+                    3 => self.map(ui, live),
+                    4 => self.manage(ui, live),
+                    5 => self.chart(ui),
                     _ => self.timetable(ui),
                 }
             });
@@ -578,6 +656,10 @@ fn main() -> eframe::Result {
                 online: None,
                 message: String::new(),
                 confirm: false,
+                release: None,
+                level: String::new(),
+                stats: vec![],
+                scope: String::new(),
             }))
         }),
     )
