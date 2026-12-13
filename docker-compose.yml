@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: aitutor
+      POSTGRES_USER: aitutor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?password}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U aitutor"]
+      interval: 3s
+      retries: 20
+  api:
+    build:
+      context: .
+      dockerfile: application/Dockerfile
+    image: aitutor-local
+    environment:
+      BIND: 0.0.0.0:8088
+      DATABASE_URL: postgres://aitutor:${POSTGRES_PASSWORD}@db/aitutor
+      ADMIN_KEY: ${ADMIN_KEY:?admin}
+      BOT_KEY: ${BOT_KEY:?bot}
+      DESKTOP_KEY: ${DESKTOP_KEY:?desktop}
+      CAMERA_KEY: ${CAMERA_KEY:?camera}
+      SUPERUSER_ID: ${SUPERUSER_ID:-}
+    ports: ["127.0.0.1:8088:8088"]
+    depends_on:
+      db:
+        condition: service_healthy
+  telegram:
+    image: aitutor-local
+    pull_policy: never
+    command: ["aitutor-bot"]
+    profiles: ["telegram"]
+    depends_on: [api]
+    environment:
+      API_URL: http://api:8088
+      TELOXIDE_TOKEN: ${TELOXIDE_TOKEN:-}
+      SUPERUSER_ID: ${SUPERUSER_ID:-}
+      BOT_KEY: ${BOT_KEY}
+volumes:
+  pg:

@@ -1,0 +1,7 @@
+/target
+/application/.local
+.env
+*.onnx
+*.dll
+*.exe
+*.log

@@ -1,0 +1,15 @@
+**
+!Cargo.lock
+!Cargo.toml
+!application/
+application/*
+!application/Cargo.toml
+!application/src/
+!application/src/**
+!application/migrations/
+!application/migrations/**
+!telegram/
+telegram/*
+!telegram/Cargo.toml
+!telegram/src/
+!telegram/src/**

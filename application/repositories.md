@@ -1,0 +1,17 @@
+# Разбор исходников
+
+Проанализированы [arturHi](https://github.com/hatause/arturHi/tree/dd394bafba0fad7dc05c2e62d4a531393cb25af1) и [team-ENERGO master](https://github.com/hatause/team-ENERGO/tree/6a15a4cca55581a19b93e8ef8521c114c5cc76e3). Git отдал деревья, но при частичном checkout были ошибки чтения объектов. Для изучения загружены исходники через raw.githubusercontent.com по этим SHA. Старые бинарные сборки и инфраструктура кампуса не запускались.
+
+## Поиск и камеры
+
+- [AuditoryFinder.cpp](https://github.com/hatause/arturHi/blob/dd394bafba0fad7dc05c2e62d4a531393cb25af1/CameraServer/Algorithms/AuditoryFinder.cpp) принимает корпус, начало, день недели и длительность. Файл по SHA-256 совпадает с версией в MuitCameraServer-CameraServer/CameraServer проекта team-ENERGO.
+- [AlgorithmRequests.h](https://github.com/hatause/arturHi/blob/dd394bafba0fad7dc05c2e62d4a531393cb25af1/CameraServer/DatabaseManager/Requests/AlgorithmRequests.h) выбирает TOP 1 в SQL Server с UPDLOCK и HOLDLOCK, допускает is_busy=0 или NULL, исключает пересечения со статусами 0, 1, 2. Приоритет корпуса, далее сортировка по номеру. Поиск создаёт временную запись 2, подтверждение переводит её в 1. В запросе очистки написано DELETE WHERE timeStatus=1 без проверки срока. TemporaryAuditoryCleaner задаёт интервал пять минут.
+- Новый поиск ничего не меняет. При подтверждении сервер повторно проверяет интервал, затем фиксирует бронь. Отмена по владельцу и ID. Истёкшие брони исключаются по времени, без удаляющего таймера.
+- [CameraChecker.cpp](https://github.com/hatause/arturHi/blob/dd394bafba0fad7dc05c2e62d4a531393cb25af1/CameraServer/Algorithms/CameraChecker.cpp) обходит камеры, переводит count > 0 в бит, ждёт три секунды. VideoViewer/Video.cpp использует OpenCV DNN, RGB 640 × 640, нормализацию 1/255, person и NMS. В исходнике уже есть YOLO11n. Для бита в Rust достаточно одной наиболее уверенной рамки с ведущим классом person. Сохранена модель, добавлены letterbox, антидребезг и срок свежести.
+
+## Контракты
+
+- [telegramBOT/app/handlers/find.py](https://github.com/hatause/team-ENERGO/blob/6a15a4cca55581a19b93e8ef8521c114c5cc76e3/telegramBOT/app/handlers/find.py) предлагает локацию и этаж, фиксирует 80 минут, поддерживает /cancelbook и callback. app/services/java_client.py вызывает HTTP bridge. Rust-бот использует клавиатуру и команды с параметрами. Этаж определяется по началу номера. Профиль предпочтительной локации и прежний диалог FSM не переносились.
+- В JavaServer/src/main/java/com/schedule/server контроллеры обслуживают GET и POST /api/bridge, POST /api/bridge/cancel, POST /api/schedule/upload, GET /api/schedule/auditories, /journal, /journal/{audId}, /subjects и POST /subjects/push с префиксом расписания. FindRoomRequest содержит locationId, startAt, date, durationMinutes, requestedBy, floor, filters. BotBridgeService формирует для TCP поля id, start_time, duration, corpus. Новые клиенты общаются только с Rust HTTP API.
+- ScheduleService читает rows с заголовками дня, времени, предмета, преподавателя и кабинета. Создаёт недостающие аудитории. В полученном тексте Java встречается искажённая кириллица. В новой версии calamine обрабатывает двоичные книги напрямую в боте. Все листы проверяются до атомарной замены недели.
+- Система охватывает кабинеты, расписание, бронь, GUI и видеодетекцию. Веб-тесты MainPage, прошивка ESP, совместимость со старым TCP и миграция содержимого прежней БД в эту сборку не входят.
