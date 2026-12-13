@@ -99,13 +99,13 @@ impl Client {
  "/book"=>{
  let m=args.next().and_then(|s|s.parse::<i32>().ok()).context("/book 80 A-101")?;
  let name=args.collect::<Vec<_>>().join(" ");
- let row=self.call(user,Method::POST,"/bookings",json!({"room":name,"minutes":m})).await?;
+ let row=self.call(user,Method::POST,"/bookings",json!({"room":name,"minutes":m})).await.map_err(|e|if e.to_string().contains("активная бронь"){anyhow::anyhow!("{e} Посмотреть бронь — /mine")}else{e})?;
  Ok(format!("{name} забронирован на {m} мин. Отменить /cancelbook {}",row["id"]))}
  "/cancelbook"|"/cancel"=>{
  let id=args.next().and_then(|s|s.parse::<i64>().ok()).context("Укажите номер брони из /mine")?;
  self.call(user,Method::DELETE,&format!("/bookings/{id}"),Value::Null).await?;
  Ok("Бронь отменена".into())}
- _=>Ok("Айтутор · Алматы\n/free 80 — свободны следующие 80 минут\n/find 30 A 2 — корпус A, этаж 2\n/book 80 A-201 — занять сейчас\n/mine — мои брони\n/cancelbook 12 — отменить бронь №12\nАдминистратору — отправьте расписание XLSX или XLS.".into())
+ _=>Ok("Айтутор · Алматы\nНа одного пользователя — одна активная бронь.\n/free 80 — свободны следующие 80 минут\n/find 30 A 2 — корпус A, этаж 2\n/book 80 A-201 — занять сейчас\n/mine — мои брони\n/cancelbook 12 — отменить бронь №12\nАдминистратору — отправьте расписание XLSX или XLS.".into())
  }
     }
 }
@@ -122,7 +122,7 @@ async fn main() -> Result<()> {
     let c = Client {
         key: std::env::var("BOT_KEY")?,
         url: std::env::var("API_URL").unwrap_or_else(|_| "http://127.0.0.1:8088".into()),
-        admin: std::env::var("SUPERUSER_ID")?.parse()?,
+        admin: std::env::var("SUPERUSER_ID")?.trim().parse()?,
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(45))
             .build()?,

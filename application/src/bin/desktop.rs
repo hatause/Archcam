@@ -172,6 +172,27 @@ impl Desk {
         ui.add_space(18.);
         let live =
             self.online.is_some_and(|t| t.elapsed().as_secs() < 5) && self.minutes == self.loaded;
+        let current = self.rooms.iter().find(|r| r.mine.is_some()).cloned();
+        if let Some(r) = &current {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    GOLD,
+                    format!(
+                        "Ваша бронь · {} до {}. Для новой брони отмените текущую.",
+                        r.name,
+                        r.booking.as_deref().unwrap_or("—")
+                    ),
+                );
+                if self.free
+                    && ui.button("Отменить бронь").clicked()
+                    && let Some(id) = r.mine
+                {
+                    self.send(Task::Cancel(id));
+                    self.update_now();
+                }
+            });
+            ui.add_space(12.);
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for r in self.rooms.clone() {
                 if (self.free && !r.free)
@@ -228,7 +249,7 @@ impl Desk {
                                     }
                                 } else if ui
                                     .add_enabled(
-                                        live && r.free,
+                                        live && r.free && current.is_none(),
                                         egui::Button::new("Забронировать")
                                             .min_size(Vec2::new(144., 34.)),
                                     )

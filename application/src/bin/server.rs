@@ -34,6 +34,9 @@ fn conflict() -> Err {
     )
 }
 fn db(e: sqlx::Error) -> Err {
+    if e.as_database_error().and_then(|d| d.constraint()) == Some("bookings_one_per_owner") {
+        return (StatusCode::CONFLICT,"У вас уже есть активная бронь. Дождитесь её окончания или отмените её перед новой заявкой.".into());
+    }
     if e.as_database_error()
         .and_then(|d| d.code())
         .is_some_and(|c| c == "23P01")
