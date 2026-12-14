@@ -1,3 +1,4 @@
+mod events;mod cameras;use events::*;
 use axum::{Json,Router,Extension,extract::{State,Request},http::{HeaderMap,StatusCode},response::{IntoResponse,Response},middleware::{self,Next},routing::get};
 use chrono::{Utc,Datelike,Timelike};
 use serde::{Serialize,Deserialize};
@@ -8,7 +9,7 @@ use utoipa::{ToSchema,OpenApi};
 type Tx=Transaction<'static,Any>;
 type App=Arc<Core>;
 type Res<T>=Result<T,Failure>;
-struct Core{db:AnyPool,token:String,tz:chrono_tz::Tz,config:Config}
+struct Core{controls:cameras::Controls,db:AnyPool,token:String,tz:chrono_tz::Tz,config:Config}
 #[derive(Deserialize)]
 struct Config{buildings:Vec<String>,rooms:i64,period:i64,offset:i64,steps:Vec<(i64,i64)>,sources:std::collections::HashMap<String,String>}
 fn now()->i64{Utc::now().timestamp()}
@@ -60,7 +61,7 @@ sqlx::query("INSERT INTO camera VALUES($1,'simulator','unknown',0,0.0,0,0.0,'non
 }}
 tx.commit().await?;Ok(())}
 #[derive(OpenApi)]
-#[openapi(paths(rooms),components(schemas(Failure,Booking,Room,Lesson,Dashboard,User)))]
+#[openapi(paths(rooms,events::stream,cameras::debug),components(schemas(Failure,Booking,Room,Lesson,Dashboard,User)))]
 struct Api;
 #[tokio::main]
 async fn main()->anyhow::Result<()>{
@@ -70,11 +71,11 @@ if cmd=="schema"{println!("{}",Api::openapi().to_pretty_json()?);return Ok(())}
 sqlx::any::install_default_drivers();
 let db=sqlx::any::AnyPoolOptions::new().max_connections(6).connect(&env("CAMPUS_DB","sqlite://campus.db?mode=rwc")).await?;
 for statement in include_str!("../migrations/001.sql").split(';').filter(|s|!s.trim().is_empty()){sqlx::query(statement).execute(&db).await?;}
-let a=Arc::new(Core{db,token:env("INTERNAL_API_TOKEN",""),tz:env("TIMEZONE","Asia/Almaty").parse()?,config:serde_json::from_str(&std::fs::read_to_string(env("SCENARIOS","config/sim_scenarios.yaml"))?)?});
+let a=Arc::new(Core{controls:Default::default(),db,token:env("INTERNAL_API_TOKEN",""),tz:env("TIMEZONE","Asia/Almaty").parse()?,config:serde_json::from_str(&std::fs::read_to_string(env("SCENARIOS","config/sim_scenarios.yaml"))?)?});
 seed(&a).await?;
 if cmd=="seed"{return Ok(())}
 anyhow::ensure!(a.token.len()>=24,"INTERNAL_API_TOKEN: минимум 24 символа");
-let private=Router::new().route("/api/v1/rooms",get(rooms)).layer(middleware::from_fn_with_state(a.clone(),auth));
+cameras::start(&a).await.map_err(|e|anyhow::anyhow!(e.message))?;let private=Router::new().route("/ws/events",get(events::stream)).route("/api/v1/debug",axum::routing::post(cameras::debug)).route("/api/v1/rooms",get(rooms)).layer(middleware::from_fn_with_state(a.clone(),auth));
 let router=Router::new().route("/health",get(||async{"ok"})).route("/openapi.json",get(||async{Json(Api::openapi())})).merge(private).with_state(a).layer(tower_http::trace::TraceLayer::new_for_http());
 let l=tokio::net::TcpListener::bind(env("CAMPUS_BIND","127.0.0.1:8090")).await?;
 tracing::info!("http://{}",l.local_addr()?);axum::serve(l,router).await?;Ok(())

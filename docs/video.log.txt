@@ -1,0 +1,2 @@
+2026-12-14T15:41:12.925013Z  INFO campus::cameras: room="A-101" kind="file" detector="yolo" people=-1 state="unknown" score=0.0
+2026-12-14T15:41:19.120883Z  INFO campus::cameras: room="A-101" kind="file" detector="yolo" people=3 state="occupied" score=0.900999903678894
