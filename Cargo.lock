@@ -406,6 +406,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "dotenvy",
+ "eframe",
  "ort",
  "serde",
  "serde_json",

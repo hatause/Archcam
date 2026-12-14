@@ -87,6 +87,8 @@ fn video(kind: String, mut url: String) -> Video {
     tokio::spawn(async move {
         loop {
             let mut ff = Command::new(env("FFMPEG", "ffmpeg"));
+            #[cfg(windows)]
+            ff.creation_flags(0x08000000);
             ff.kill_on_drop(true)
                 .stderr(Stdio::null())
                 .stdout(Stdio::piped())
@@ -99,8 +101,11 @@ fn video(kind: String, mut url: String) -> Video {
                     ff.args(["-rtsp_transport", "tcp", "-timeout", "5000000"]);
                 }
                 "webcam" if cfg!(windows) => {
+                    let mut list = Command::new(env("FFMPEG", "ffmpeg"));
+                    #[cfg(windows)]
+                    list.creation_flags(0x08000000);
                     if let Ok(index) = url.parse::<usize>()
-                        && let Ok(out) = Command::new(env("FFMPEG", "ffmpeg"))
+                        && let Ok(out) = list
                             .args(["-list_devices", "true", "-f", "dshow", "-i", "dummy"])
                             .output()
                             .await
@@ -141,7 +146,7 @@ let _=child.kill().await;}
 trait Detector {
     fn infer(&mut self, p: &[u8]) -> anyhow::Result<(i64, f64)>;
 }
-struct Yolo(Session);
+struct Yolo(Session, f32);
 impl Detector for Yolo {
     fn infer(&mut self, p: &[u8]) -> anyhow::Result<(i64, f64)> {
         let mut img = vec![0f32; p.len()];
@@ -154,7 +159,7 @@ impl Detector for Yolo {
         let (s, b) = out[0].try_extract_tensor::<f32>()?;
         anyhow::ensure!(s.len() == 3 && s[1] == 84, "YOLO COCO");
         let n = s[2] as usize;
-        let th = env("THRESHOLD", "0.45").parse::<f32>()?;
+        let th = self.1;
         let mut hits: Vec<_> = (0..n)
             .filter(|&i| b[4 * n + i] >= th && (5..84).all(|j| b[j * n + i] <= b[4 * n + i]))
             .collect();
@@ -183,7 +188,7 @@ impl Detector for Yolo {
         ))
     }
 }
-fn model() -> Option<Yolo> {
+fn model(threshold: f32) -> Option<Yolo> {
     let file = env("MODEL", "yolo11n.onnx");
     if !std::path::Path::new(&file).exists() {
         return None;
@@ -196,6 +201,7 @@ fn model() -> Option<Yolo> {
                 .ok()?
                 .commit_from_file(file)
                 .ok()?,
+            threshold,
         ))
     })
     .ok()
@@ -213,7 +219,7 @@ pub async fn start(a: &App) -> Res<()> {
     {
         let a = a.clone();
         tokio::spawn(async move {
-            let src = env(
+            let default = env(
                 &format!("CAM_{}", r.name.replace('-', "_")),
                 a.config
                     .sources
@@ -221,12 +227,28 @@ pub async fn start(a: &App) -> Res<()> {
                     .map_or("simulator", String::as_str),
             );
             loop {
+                let (input, threshold) = sqlx::query_as::<_, (String, f64)>(
+                    "SELECT input,threshold FROM devices WHERE room=$1",
+                )
+                .bind(&r.name)
+                .fetch_optional(&a.db)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    (
+                        String::new(),
+                        env("THRESHOLD", "0.45").parse().unwrap_or(0.45),
+                    )
+                });
+                let src = if input.is_empty() { &default } else { &input };
                 if let Some((kind, url)) = src.split_once(':') {
                     run(
                         a.clone(),
                         r.name.clone(),
                         kind,
                         video(kind.into(), url.into()),
+                        threshold as f32,
                     )
                     .await
                 } else if src == "simulator" {
@@ -240,6 +262,7 @@ pub async fn start(a: &App) -> Res<()> {
                             room: r.name.clone(),
                             start: now(),
                         },
+                        threshold as f32,
                     )
                     .await
                 } else {
@@ -250,8 +273,12 @@ pub async fn start(a: &App) -> Res<()> {
     }
     Ok(())
 }
-async fn run<S: FrameSource>(a: App, room: String, kind: &str, mut source: S) {
-    let mut yolo = if kind != "simulator" { model() } else { None };
+async fn run<S: FrameSource>(a: App, room: String, kind: &str, mut source: S, threshold: f32) {
+    let mut yolo = if kind != "simulator" {
+        model(threshold)
+    } else {
+        None
+    };
     let detector = if kind == "simulator" {
         "simulator"
     } else if yolo.is_some() {
@@ -289,6 +316,12 @@ async fn run<S: FrameSource>(a: App, room: String, kind: &str, mut source: S) {
         let detection = match f {
             Some(Frame::Count(n)) => Some((n, 1.)),
             Some(Frame::Pixels(p)) => {
+                #[cfg(feature = "desktop")]
+                if let Ok(mut preview) = a.preview.lock()
+                    && preview.name == room
+                {
+                    preview.frame = Some((now(), p.clone()));
+                }
                 let sample: Vec<_> = (160..480)
                     .step_by(6)
                     .flat_map(|y| (160..480).step_by(6).map(move |x| 3 * (640 * y + x) + 1))

@@ -116,9 +116,9 @@ fn parse(bytes: Vec<u8>) -> Result<(Rows, Vec<String>)> {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Report {
     version: i64,
-    accepted: usize,
-    applied: bool,
-    errors: Vec<String>,
+    pub accepted: usize,
+    pub applied: bool,
+    pub errors: Vec<String>,
     sha256: String,
 }
 #[derive(Deserialize)]
@@ -132,7 +132,6 @@ pub async fn import(
     axum::extract::Query(q): axum::extract::Query<Mode>,
     mut file: axum::extract::Multipart,
 ) -> Res<Json<Report>> {
-    use sha2::{Digest, Sha256};
     u.admin()?;
     if !matches!(q.mode.as_str(), "strict" | "partial" | "preview") {
         return Err(err("mode", "Режим strict, preview или partial"));
@@ -146,12 +145,38 @@ pub async fn import(
         .bytes()
         .await
         .map_err(|_| fail())?;
+    ingest(&a, &u, &q.mode, data.to_vec()).await
+}
+pub async fn ingest(a: &App, u: &User, mode: &str, data: Vec<u8>) -> Res<Json<Report>> {
+    use sha2::{Digest, Sha256};
+    u.admin()?;
+    let fail = || err("file", "Ошибка чтения Excel");
     let hash = format!("{:x}", Sha256::digest(&data));
-    let (rows, mut errors) = tokio::task::spawn_blocking(move || parse(data.to_vec()))
+    let (rows, errors) = tokio::task::spawn_blocking(move || parse(data))
         .await
         .map_err(|_| fail())?
         .map_err(|e| err("file", &e.to_string()))?;
-    let mut tx = write(&a).await?;
+    apply(a, u, mode, rows, errors, hash, None).await
+}
+pub async fn apply(
+    a: &App,
+    u: &User,
+    mode: &str,
+    rows: Rows,
+    mut errors: Vec<String>,
+    hash: String,
+    expected: Option<i64>,
+) -> Res<Json<Report>> {
+    u.admin()?;
+    let mut tx = write(a).await?;
+    if let Some(v) = expected
+        && sqlx::query_scalar::<_, i64>("SELECT version FROM guard")
+            .fetch_one(&mut *tx)
+            .await?
+            != v
+    {
+        return Err(err("stale", "Расписание изменилось. Загрузите его снова."));
+    }
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM room")
         .fetch_all(&mut *tx)
         .await?;
@@ -172,15 +197,14 @@ pub async fn import(
         }) {
             errors.push(format!("{loc}, Время — пересечение занятий {}", l.room))
         } else if bookings.iter().any(|b| {
-            super::booking::overlaps(&a, std::slice::from_ref(&l), &b.room, b.starts, b.ends)
+            super::booking::overlaps(a, std::slice::from_ref(&l), &b.room, b.starts, b.ends)
         }) {
             errors.push(format!("{loc}, Время — активная бронь {}", l.room))
         } else {
             good.push(l)
         }
     }
-    let applied =
-        !good.is_empty() && q.mode != "preview" && (q.mode == "partial" || errors.is_empty());
+    let applied = !good.is_empty() && mode != "preview" && (mode == "partial" || errors.is_empty());
     let version: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(version),0)+1 FROM schedule_entry")
         .fetch_one(&mut *tx)
         .await?;

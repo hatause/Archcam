@@ -1,6 +1,9 @@
 import asyncio
 import json
+import os
 import secrets
+import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -378,6 +381,15 @@ async def run():
             )
             await bot.send_message(uid, text)
 
+    if os.environ.get("AITUTOR_MANAGED") == "1":
+
+        def watch_parent():
+            sys.stdin.buffer.read(1)
+            os._exit(0)
+
+        threading.Thread(target=watch_parent, daemon=True).start()
+        await bot.get_me()
+        print("AITUTOR_READY", flush=True)
     dp.message.register(route)
     dp.callback_query.register(route)
     worker = asyncio.create_task(listen(api, bot, strings))

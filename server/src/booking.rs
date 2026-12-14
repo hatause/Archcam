@@ -2,9 +2,9 @@ use super::*;
 use axum::extract::{Path, Query};
 #[derive(Deserialize, ToSchema)]
 pub struct RequestSlot {
-    room: String,
-    starts: i64,
-    minutes: i64,
+    pub room: String,
+    pub starts: i64,
+    pub minutes: i64,
 }
 fn local(a: &Core, t: i64) -> (i64, i64) {
     let d = chrono::DateTime::from_timestamp(t, 0)
@@ -175,7 +175,7 @@ pub async fn create(
 }
 #[derive(Deserialize)]
 pub struct List {
-    all: Option<bool>,
+    pub all: Option<bool>,
 }
 #[utoipa::path(get,path="/api/v1/bookings",params(("all"=Option<bool>,Query)),responses((status=200,body=[Booking])))]
 pub async fn list(
@@ -259,6 +259,13 @@ pub async fn tick(a: &Core) -> Res<()> {
     .bind(t)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("INSERT INTO observations(minute,room,busy) SELECT $1,room,CASE WHEN status='occupied' THEN 1 ELSE 0 END FROM camera WHERE status<>'unknown' AND seen>$2 ON CONFLICT(minute,room) DO UPDATE SET busy=1 WHERE observations.busy=0 AND excluded.busy=1").bind(t/60).bind(t-num("OFFLINE_SEC",10)).execute(&mut *tx).await?;
+    if t % 3600 == 0 {
+        sqlx::query("DELETE FROM observations WHERE minute<$1")
+            .bind(t / 60 - 40320)
+            .execute(&mut *tx)
+            .await?;
+    }
     let ls = sqlx::query_as(LESSONS).fetch_all(&mut *tx).await?;
     for c in sqlx::query_as::<_, Room>(ROOMS).fetch_all(&mut *tx).await? {
         let mut busy = c.status != "empty"
