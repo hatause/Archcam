@@ -144,9 +144,7 @@ fn launch() -> Result<()> {
         }
         ensure!(up, "API не запустился. Проверьте .env и postgres.log");
         if !check {
-            if !value("TELOXIDE_TOKEN").is_empty() && !value("SUPERUSER_ID").is_empty() {
-                children.push(start("aitutor-bot")?)
-            }
+
             if !value("SOURCE").is_empty() && !value("ROOM").is_empty() {
                 children.push(start("camera")?)
             }

@@ -285,9 +285,7 @@ async def handle(
                 await state.clear()
         title = "Импорт выполнен" if report.applied else "Расписание не изменено"
         return await show(
-            f"{title}. Корректных занятий {report.accepted}, ошибок {len(report.errors)}.\\n".replace(
-                "\\n", "\n"
-            )
+            f"{title}. Корректных занятий {report.accepted}, ошибок {len(report.errors)}.\n"
             + "\n".join(report.errors),
             []
             if report.applied or cmd == "/report"

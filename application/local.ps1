@@ -21,5 +21,5 @@ switch($Mode){
   'desktop' {& ./target/debug/desktop.exe}
   'server' {& ./target/debug/server.exe}
   'camera' {& ./target/debug/camera.exe}
-  'bot' {& ./target/debug/aitutor-bot.exe}
+  'bot' {uv run --project bot python bot/main.py}
 }

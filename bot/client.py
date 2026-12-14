@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     campus_url: str = "http://127.0.0.1:8090"
     redis_url: str = ""
     language: str = "ru"
+    teacher_ids: str = ""
 
 
 class Rejected(Exception):
@@ -32,7 +33,11 @@ class API:
         return {
             "Authorization": "Bearer " + self.cfg.internal_api_token,
             "X-Telegram-User-Id": str(uid),
-            "X-Role": "admin" if uid == self.cfg.superuser_id else "student",
+            "X-Role": "admin"
+            if uid == self.cfg.superuser_id
+            else (
+                "teacher" if str(uid) in self.cfg.teacher_ids.split(",") else "student"
+            ),
         }
 
     async def request(

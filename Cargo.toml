@@ -1,6 +1,7 @@
 [workspace]
-members=["application","telegram","server"]
+members=["application","server"]
 default-members=["server"]
+exclude=["legacy/telegram"]
 resolver="2"
 [profile.dev]
 debug=0

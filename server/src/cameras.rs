@@ -20,7 +20,7 @@ pub async fn debug(
     Json(d): Json<Debug>,
 ) -> Res<Json<Room>> {
     u.admin()?;
-    if env("DEBUG", "false") != "true" || !(-3..=500).contains(&d.people) {
+    if env("DEBUG", "false") != "true" || !(-4..=500).contains(&d.people) {
         return Err(denied());
     }
     let r: Room =
@@ -99,19 +99,18 @@ fn video(kind: String, mut url: String) -> Video {
                     ff.args(["-rtsp_transport", "tcp", "-timeout", "5000000"]);
                 }
                 "webcam" if cfg!(windows) => {
-                    if let Ok(index) = url.parse::<usize>() {
-                        if let Ok(out) = Command::new(env("FFMPEG", "ffmpeg"))
+                    if let Ok(index) = url.parse::<usize>()
+                        && let Ok(out) = Command::new(env("FFMPEG", "ffmpeg"))
                             .args(["-list_devices", "true", "-f", "dshow", "-i", "dummy"])
                             .output()
                             .await
-                            && let Some(name) = String::from_utf8_lossy(&out.stderr)
-                                .lines()
-                                .filter(|l| l.contains("(video)"))
-                                .nth(index)
-                                .and_then(|l| l.split('"').nth(1))
-                        {
-                            url = name.into()
-                        }
+                        && let Some(name) = String::from_utf8_lossy(&out.stderr)
+                            .lines()
+                            .filter(|l| l.contains("(video)"))
+                            .nth(index)
+                            .and_then(|l| l.split('"').nth(1))
+                    {
+                        url = name.into()
                     }
                     ff.args(["-f", "dshow"]);
                     if !url.starts_with("video=") {
@@ -221,21 +220,31 @@ pub async fn start(a: &App) -> Res<()> {
                     .get(&r.name)
                     .map_or("simulator", String::as_str),
             );
-            if let Some((kind, url)) = src.split_once(':') {
-                run(a, r.name, kind, video(kind.into(), url.into())).await
-            } else if src == "simulator" {
-                run(
-                    a.clone(),
-                    r.name.clone(),
-                    "simulator",
-                    Sim {
-                        app: a,
-                        index: i as i64,
-                        room: r.name,
-                        start: now(),
-                    },
-                )
-                .await
+            loop {
+                if let Some((kind, url)) = src.split_once(':') {
+                    run(
+                        a.clone(),
+                        r.name.clone(),
+                        kind,
+                        video(kind.into(), url.into()),
+                    )
+                    .await
+                } else if src == "simulator" {
+                    run(
+                        a.clone(),
+                        r.name.clone(),
+                        "simulator",
+                        Sim {
+                            app: a.clone(),
+                            index: i as i64,
+                            room: r.name.clone(),
+                            start: now(),
+                        },
+                    )
+                    .await
+                } else {
+                    break;
+                }
             }
         });
     }
@@ -257,6 +266,22 @@ async fn run<S: FrameSource>(a: App, room: String, kind: &str, mut source: S) {
     let mut fps;
     let mut tick = std::time::Instant::now();
     loop {
+        let restart = {
+            let mut ctrl = a.controls.lock().await;
+            if ctrl.get(&room) == Some(&-4) {
+                ctrl.remove(&room);
+                true
+            } else {
+                false
+            }
+        };
+        if restart {
+            let _ = sqlx::query("UPDATE camera SET status='unknown',since=0,seen=0 WHERE room=$1")
+                .bind(&room)
+                .execute(&a.db)
+                .await;
+            return;
+        }
         let f = timeout(Duration::from_secs(1), source.next())
             .await
             .ok()

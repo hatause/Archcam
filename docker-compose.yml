@@ -11,8 +11,15 @@ services:
       timeout: 3s
   server:
     build: .
-    env_file: .env
     environment:
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
+      SUPERUSER_ID: ${SUPERUSER_ID}
+      TEACHER_IDS: ${TEACHER_IDS:-}
+      TIMEZONE: ${TIMEZONE:-Asia/Almaty}
+      NO_SHOW_SEC: ${NO_SHOW_SEC:-720}
+      WARN_SEC: ${WARN_SEC:-180}
+      EMPTY_SEC: ${EMPTY_SEC:-120}
+      OCCUPIED_SEC: ${OCCUPIED_SEC:-2}
       CAMPUS_DB: postgres://postgres:${POSTGRES_PASSWORD}@postgres/postgres
       CAMPUS_BIND: 0.0.0.0:8090
       DEBUG: "false"

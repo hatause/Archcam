@@ -101,12 +101,19 @@ pub async fn create(
         return Err(err("key", "Нужен Idempotency-Key"));
     }
     let mut tx = write(&a).await?;
-    if let Some(b) = sqlx::query_as("SELECT * FROM booking WHERE owner=$1 AND idem=$2")
-        .bind(u.id)
-        .bind(key)
-        .fetch_optional(&mut *tx)
-        .await?
+    if let Some(b) =
+        sqlx::query_as::<_, Booking>("SELECT * FROM booking WHERE owner=$1 AND idem=$2")
+            .bind(u.id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
     {
+        if b.room != q.room
+            || (q.starts != 0 && b.starts != q.starts)
+            || (b.ends - b.starts) / 60 != q.minutes
+        {
+            return Err(err("key_conflict", "Ключ был использован для другой брони"));
+        }
         return Ok(Json(b));
     }
     let t = now();

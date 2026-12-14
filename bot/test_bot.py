@@ -43,7 +43,13 @@ async def test_transfer():
         assert data in req.content
         return httpx.Response(
             200,
-            json={"accepted": 150, "errors": [], "sha256": "test", "version": 1, "applied": True},
+            json={
+                "accepted": 150,
+                "errors": [],
+                "sha256": "test",
+                "version": 1,
+                "applied": True,
+            },
         )
 
     api = API(Settings(superuser_id=1, internal_api_token="unit"))

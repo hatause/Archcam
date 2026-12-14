@@ -118,7 +118,7 @@ async fn auth(State(a): State<App>, mut req: Request, next: Next) -> Res<Respons
     } else {
         "student"
     };
-    sqlx::query("INSERT INTO users(id,role) VALUES($1,$2) ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO users(id,role) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET role=excluded.role WHERE users.role IN ('student','admin','teacher') AND users.role<>excluded.role")
         .bind(id)
         .bind(role)
         .execute(&a.db)
@@ -277,6 +277,36 @@ async fn profile(
     }
     Ok(Json(value))
 }
+async fn board(State(a): State<App>) -> Res<Json<serde_json::Value>> {
+    let t = now();
+    let ls = sqlx::query_as(LESSONS).fetch_all(&a.db).await?;
+    let booked: Vec<String> = sqlx::query_scalar(
+        "SELECT room FROM booking WHERE status='active' AND starts<=$1 AND ends>$1",
+    )
+    .bind(t)
+    .fetch_all(&a.db)
+    .await?;
+    let mut result = vec![];
+    let mut demo = false;
+    for c in sqlx::query_as::<_, Room>(ROOMS).fetch_all(&a.db).await? {
+        demo |= c.source == "simulator";
+        let (code, label) = if booking::overlaps(&a, &ls, &c.name, t, t + 1) {
+            (2, "Занятие")
+        } else if booked.contains(&c.name) {
+            (2, "Бронь")
+        } else {
+            match c.status.as_str() {
+                "occupied" => (2, "Занято"),
+                "empty" => (1, "Свободно"),
+                _ => (0, "Нет данных"),
+            }
+        };
+        result.push(json!({"name":c.name,"capacity":c.capacity,"floor":c.floor,"campus":c.campus,"code":code,"label":label}));
+    }
+    Ok(Json(
+        json!({"rooms":result,"demo":demo,"time":Utc::now().with_timezone(&a.tz).format("%H:%M:%S").to_string()}),
+    ))
+}
 #[derive(OpenApi)]
 #[openapi(
     paths(
@@ -326,6 +356,16 @@ async fn main() -> anyhow::Result<()> {
             "config/sim_scenarios.yaml",
         ))?)?,
     });
+    anyhow::ensure!(
+        a.config.period > 0 && a.config.rooms > 0 && !a.config.buildings.is_empty(),
+        "Проверьте настройки симулятора"
+    );
+    anyhow::ensure!(
+        num("STEP_MIN", 10) > 0
+            && num("NO_SHOW_SEC", 720) > num("WARN_SEC", 180)
+            && num("OFFLINE_SEC", 10) > 0,
+        "Проверьте длительности"
+    );
     seed(&a).await?;
     if cmd == "seed" {
         return Ok(());
@@ -364,6 +404,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/rooms", get(rooms))
         .layer(middleware::from_fn_with_state(a.clone(), auth));
     let router = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html(include_str!("index.html")) }),
+        )
+        .route("/board", get(board))
         .route("/health", get(|| async { "ok" }))
         .route("/openapi.json", get(|| async { Json(Api::openapi()) }))
         .merge(private)
