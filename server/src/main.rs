@@ -13,7 +13,7 @@ use axum::{
 use chrono::{Datelike, Timelike, Utc};
 use events::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{Any, AnyPool, FromRow, Transaction};
 use std::sync::Arc;
 use utoipa::{OpenApi, ToSchema};
@@ -225,9 +225,63 @@ async fn seed(a: &Core) -> anyhow::Result<()> {
     tx.commit().await?;
     Ok(())
 }
+#[derive(Serialize, ToSchema)]
+struct AdminInfo {
+    audience: Vec<i64>,
+    events: Vec<Event>,
+}
+#[utoipa::path(get,path="/api/v1/admin",responses((status=200,body=AdminInfo)))]
+async fn info(State(a): State<App>, Extension(u): Extension<User>) -> Res<Json<AdminInfo>> {
+    u.admin()?;
+    Ok(Json(AdminInfo {
+        audience: sqlx::query_scalar(
+            "SELECT id FROM users WHERE role IN ('admin','teacher','student')",
+        )
+        .fetch_all(&a.db)
+        .await?,
+        events: sqlx::query_as("SELECT * FROM events ORDER BY id DESC LIMIT 100")
+            .fetch_all(&a.db)
+            .await?,
+    }))
+}
+#[utoipa::path(post,path="/api/v1/profile/{action}/{value}",params(("action"=String,Path),("value"=String,Path)),responses((status=200,body=String)))]
+async fn profile(
+    State(a): State<App>,
+    Extension(u): Extension<User>,
+    axum::extract::Path((action, value)): axum::extract::Path<(String, String)>,
+) -> Res<Json<String>> {
+    match action.as_str() {
+        "subscribe" => {
+            if sqlx::query_scalar::<_, String>("SELECT name FROM room WHERE name=$1")
+                .bind(&value)
+                .fetch_optional(&a.db)
+                .await?
+                .is_none()
+            {
+                return Err(denied());
+            }
+            sqlx::query("INSERT INTO subscription VALUES($1,$2) ON CONFLICT DO NOTHING")
+                .bind(&value)
+                .bind(u.id)
+                .execute(&a.db)
+                .await?;
+        }
+        "default" if a.config.buildings.contains(&value) => {
+            sqlx::query("UPDATE users SET preferred=$1 WHERE id=$2")
+                .bind(&value)
+                .bind(u.id)
+                .execute(&a.db)
+                .await?;
+        }
+        _ => return Err(denied()),
+    }
+    Ok(Json(value))
+}
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        info,
+        profile,
         booking::create,
         booking::slots,
         booking::list,
@@ -297,6 +351,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/bookings", get(booking::list).post(booking::create))
         .route("/api/v1/bookings/{id}/{action}", post(booking::change))
         .route("/api/v1/slots", get(booking::slots))
+        .route("/api/v1/admin", get(info))
+        .route("/api/v1/profile/{action}/{value}", post(profile))
         .route(
             "/api/v1/schedule/import",
             post(excel::import).layer(axum::extract::DefaultBodyLimit::max(5100000)),

@@ -60,7 +60,7 @@ pub async fn stream(
         }
     };
     Ok(ws.on_upgrade(move|mut socket|async move{
-loop{tokio::select!{m=socket.recv()=>{match m{Some(Ok(Message::Close(_)))|None|Some(Err(_))=>return,_=>continue}},_=tokio::time::sleep(std::time::Duration::from_millis(400))=>{}} 
+loop{tokio::select!{m=socket.recv()=>{match m{Some(Ok(Message::Close(_)))|None|Some(Err(_))=>return,_=>continue}},_=tokio::time::sleep(std::time::Duration::from_millis(400))=>{}}
 let Ok(batch)=sqlx::query_as::<_,Event>("SELECT * FROM events WHERE id>$1 ORDER BY id LIMIT 100").bind(id).fetch_all(&a.db).await else{return};
 for e in batch{id=e.id;if socket.send(Message::Text(json!(e).to_string().into())).await.is_err(){return}}
 }}))

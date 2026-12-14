@@ -254,7 +254,7 @@ async fn run<S: FrameSource>(a: App, room: String, kind: &str, mut source: S) {
     let mut same = 0;
     let (mut status, mut pending, mut first, mut seen, mut saved) = ("unknown", "", 0, 0, 0);
     let mut last = -1;
-    let mut fps = 0.;
+    let mut fps;
     let mut tick = std::time::Instant::now();
     loop {
         let f = timeout(Duration::from_secs(1), source.next())

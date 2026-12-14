@@ -9,6 +9,24 @@
     "version": "0.2.0"
   },
   "paths": {
+    "/api/v1/admin": {
+      "get": {
+        "tags": [],
+        "operationId": "info",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/bookings": {
       "get": {
         "tags": [
@@ -152,6 +170,42 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/profile/{action}/{value}": {
+      "post": {
+        "tags": [],
+        "operationId": "profile",
+        "parameters": [
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "value",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -329,6 +383,28 @@
   },
   "components": {
     "schemas": {
+      "AdminInfo": {
+        "type": "object",
+        "required": [
+          "audience",
+          "events"
+        ],
+        "properties": {
+          "audience": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          }
+        }
+      },
       "Booking": {
         "type": "object",
         "required": [

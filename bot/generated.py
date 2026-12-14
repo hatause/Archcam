@@ -5,8 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, conint
-from typing_extensions import TypeAliasType
+from pydantic import BaseModel, Field
 
 
 class Booking(BaseModel):
@@ -22,9 +21,6 @@ class Booking(BaseModel):
     starts: int
     status: str
     warned: int
-
-
-BusyItem = TypeAliasType("BusyItem", Annotated[list[str | int], Field(max_length=3)])
 
 
 class Debug(BaseModel):
@@ -59,7 +55,7 @@ class Lesson(BaseModel):
 
 
 class Report(BaseModel):
-    accepted: conint(ge=0)
+    accepted: Annotated[int, Field(ge=0)]
     applied: bool
     errors: list[str]
     sha256: str
@@ -98,9 +94,14 @@ class User(BaseModel):
     role: str
 
 
+class AdminInfo(BaseModel):
+    audience: list[int]
+    events: list[Event]
+
+
 class Dashboard(BaseModel):
     buildings: list[str]
-    busy: list[BusyItem]
+    busy: list[list[str | int]]
     clock: int
     lessons: list[Lesson]
     rooms: list[Room]
