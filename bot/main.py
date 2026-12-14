@@ -381,7 +381,7 @@ async def run():
             )
             await bot.send_message(uid, text)
 
-    if os.environ.get("AITUTOR_MANAGED") == "1":
+    if os.environ.get("ARCHCAM_MANAGED") == "1":
 
         def watch_parent():
             sys.stdin.buffer.read(1)
@@ -389,7 +389,7 @@ async def run():
 
         threading.Thread(target=watch_parent, daemon=True).start()
         await bot.get_me()
-        print("AITUTOR_READY", flush=True)
+        print("ARCHCAM_READY", flush=True)
     dp.message.register(route)
     dp.callback_query.register(route)
     worker = asyncio.create_task(listen(api, bot, strings))

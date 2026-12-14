@@ -233,7 +233,7 @@ fn start(rx: Receiver<Job>, out: &Sender<Update>) -> anyhow::Result<()> {
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
             {
-                anyhow::bail!("Порт занят. Остановите отдельный сервер или другое окно Айтутора.")
+                anyhow::bail!("Порт занят. Остановите отдельный сервер или другое окно archCam.")
             }
             anyhow::bail!("Сбой запуска. Проверьте базу, .env и config/sim_scenarios.yaml")
         }
@@ -316,7 +316,7 @@ impl Robot {
         }
         let result = cmd
             .args(["-u", "bot/main.py"])
-            .env("AITUTOR_MANAGED", "1")
+            .env("ARCHCAM_MANAGED", "1")
             .env("PYTHONUTF8", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -333,7 +333,7 @@ impl Robot {
             let mut tg = false;
             let mut ws = false;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line == "AITUTOR_READY" {
+                if line == "ARCHCAM_READY" {
                     tg = true
                 }
                 if line.contains("ws_connected") {

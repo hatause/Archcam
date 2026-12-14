@@ -44,7 +44,7 @@ try:
         time.sleep(0.2)
     else:
         sys.exit("Сервер не отвечает")
-    print("Айтутор · " + url, flush=True)
+    print("archCam · " + url, flush=True)
     if os.getenv("TELOXIDE_TOKEN") and int(os.getenv("SUPERUSER_ID") or 0):
         apps.append(subprocess.Popen([sys.executable, "bot/main.py"]))
     else:

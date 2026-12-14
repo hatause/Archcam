@@ -34,7 +34,7 @@ impl eframe::App for Desk {
             .frame(egui::Frame::new().inner_margin(18).fill(SIDE))
             .show(ctx, |ui| {
                 ui.add_space(8.);
-                ui.label(T::new("Айтутор").color(MINT).size(28.).strong());
+                ui.label(T::new("archCam").color(MINT).size(28.).strong());
                 ui.label(
                     T::new("Панель администратора")
                         .color(C::LIGHT_GRAY)
@@ -162,7 +162,7 @@ pub fn open() -> eframe::Result {
     dotenvy::dotenv().ok();
     sqlx::any::install_default_drivers();
     eframe::run_native(
-        "Айтутор · Управление кампусом",
+        "archCam · Управление кампусом",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1260., 840.])
