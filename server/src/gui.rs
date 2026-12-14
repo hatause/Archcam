@@ -264,8 +264,14 @@ impl Desk {
         );
         body(
             ui,
-            "Ключи и параметры подключения берутся из .env в папке приложения.",
+            "Для Telegram укажите TELOXIDE_TOKEN и свой числовой SUPERUSER_ID в .env. Сохраните файл и перезапустите archCam.",
         );
+        #[cfg(windows)]
+        if ui.button("Настроить Telegram (.env)").clicked() {
+            let _ = std::process::Command::new("notepad.exe")
+                .arg(".env")
+                .spawn();
+        }
     }
     fn overview(&mut self, ui: &mut Ui, v: &View) {
         let t = v.d.clock;

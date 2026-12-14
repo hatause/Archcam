@@ -373,10 +373,15 @@ async fn run<S: FrameSource>(a: App, room: String, kind: &str, mut source: S, th
             }
             (n, score)
         } else {
-            pending = "";
             if t - seen < num("OFFLINE_SEC", 10) {
+                // Slow streams can miss a poll. Require another positive frame,
+                // but never count missing frames towards clearing a room.
+                if pending != "occupied" {
+                    pending = "";
+                }
                 continue;
             }
+            pending = "";
             next = "unknown";
             fps = 0.;
             (-1, 0.)

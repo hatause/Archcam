@@ -304,7 +304,9 @@ impl Robot {
             self.status = "Нет токена".into();
             return;
         }
-        let mut cmd = Command::new(if cfg!(windows) {
+        let mut cmd = Command::new(if std::path::Path::new("python/python.exe").is_file() {
+            "python/python.exe"
+        } else if cfg!(windows) {
             "bot/.venv/Scripts/python.exe"
         } else {
             "bot/.venv/bin/python"
@@ -315,7 +317,7 @@ impl Robot {
             cmd.creation_flags(0x08000000);
         }
         let result = cmd
-            .args(["-u", "bot/main.py"])
+            .args(["-B", "-u", "bot/main.py"])
             .env("ARCHCAM_MANAGED", "1")
             .env("PYTHONUTF8", "1")
             .stdin(Stdio::piped())
