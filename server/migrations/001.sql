@@ -1,0 +1,13 @@
+CREATE TABLE IF NOT EXISTS guard(id BIGINT PRIMARY KEY, version BIGINT NOT NULL);
+INSERT INTO guard VALUES(1,0) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS building(name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS room(name TEXT PRIMARY KEY, campus TEXT REFERENCES building(name), floor BIGINT, capacity BIGINT);
+CREATE TABLE IF NOT EXISTS camera(room TEXT PRIMARY KEY REFERENCES room(name),source TEXT, status TEXT, people BIGINT,confidence DOUBLE PRECISION, seen BIGINT, fps DOUBLE PRECISION, detector TEXT, since BIGINT);
+CREATE TABLE IF NOT EXISTS users(id BIGINT PRIMARY KEY,role TEXT,blocked BIGINT DEFAULT 0,preferred TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS booking(id BIGINT PRIMARY KEY,room TEXT REFERENCES room(name),owner BIGINT REFERENCES users(id),starts BIGINT,ends BIGINT,status TEXT,reason TEXT DEFAULT '',changed BIGINT,idem TEXT,arrived BIGINT DEFAULT 0,extended BIGINT DEFAULT 0,reminded BIGINT DEFAULT 0,warned BIGINT DEFAULT 0, UNIQUE(owner,idem));
+CREATE INDEX IF NOT EXISTS active_room ON booking(status,room,starts,ends);
+CREATE TABLE IF NOT EXISTS schedule_entry(version BIGINT,room TEXT REFERENCES room(name),weekday BIGINT,start_min BIGINT,end_min BIGINT,subject TEXT,teacher TEXT,cohort TEXT);
+CREATE INDEX IF NOT EXISTS schedule_room ON schedule_entry(version,room);
+CREATE TABLE IF NOT EXISTS events(id BIGINT PRIMARY KEY,kind TEXT,room TEXT,recipient BIGINT,booking BIGINT,at_time BIGINT,state TEXT,confidence DOUBLE PRECISION);
+CREATE TABLE IF NOT EXISTS subscription(room TEXT,recipient BIGINT,PRIMARY KEY(room,recipient));
+CREATE TABLE IF NOT EXISTS reports(id BIGINT PRIMARY KEY,report TEXT);

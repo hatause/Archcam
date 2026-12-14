@@ -1,1 +1,81 @@
-fn main(){println!("Айтутор")}
+use axum::{Json,Router,Extension,extract::{State,Request},http::{HeaderMap,StatusCode},response::{IntoResponse,Response},middleware::{self,Next},routing::get};
+use chrono::{Utc,Datelike,Timelike};
+use serde::{Serialize,Deserialize};
+use serde_json::{json,Value};
+use sqlx::{Any,AnyPool,Transaction,FromRow};
+use std::sync::Arc;
+use utoipa::{ToSchema,OpenApi};
+type Tx=Transaction<'static,Any>;
+type App=Arc<Core>;
+type Res<T>=Result<T,Failure>;
+struct Core{db:AnyPool,token:String,tz:chrono_tz::Tz,config:Config}
+#[derive(Deserialize)]
+struct Config{buildings:Vec<String>,rooms:i64,period:i64,offset:i64,steps:Vec<(i64,i64)>,sources:std::collections::HashMap<String,String>}
+fn now()->i64{Utc::now().timestamp()}
+fn env(k:&str,d:&str)->String{std::env::var(k).unwrap_or_else(|_|d.into())}
+fn num(k:&str,d:i64)->i64{env(k,"").parse().unwrap_or(d)}
+#[derive(Debug,Serialize,ToSchema)]
+struct Failure{code:String,message:String}
+fn err(code:&str,message:&str)->Failure{Failure{code:code.into(),message:message.into()}}
+impl From<sqlx::Error> for Failure{fn from(e:sqlx::Error)->Self{tracing::error!("{e}");err("db","Ошибка базы данных")}}
+impl IntoResponse for Failure{fn into_response(self)->Response{(match self.code.as_str(){"forbidden"=>StatusCode::FORBIDDEN,"db"=>StatusCode::INTERNAL_SERVER_ERROR,"cooldown"=>StatusCode::TOO_MANY_REQUESTS,_=>StatusCode::CONFLICT},Json(self)).into_response()}}
+#[derive(Clone,Serialize,ToSchema,FromRow)]
+struct User{id:i64,role:String,blocked:i64,preferred:String}
+impl User{fn admin(&self)->Res<()>{if self.role=="admin"{Ok(())}else{Err(denied())}}}
+fn denied()->Failure{err("forbidden","Недостаточно прав")}
+fn header<'a>(h:&'a HeaderMap,k:&str)->&'a str{h.get(k).and_then(|s|s.to_str().ok()).unwrap_or("")}
+async fn auth(State(a):State<App>,mut req:Request,next:Next)->Res<Response>{
+let h=req.headers();
+if header(h,"authorization")!=format!("Bearer {}",a.token){return Err(denied())}
+let id=header(h,"x-telegram-user-id").parse::<i64>().ok().filter(|v|*v>0).ok_or_else(denied)?;
+let role=if num("SUPERUSER_ID",0)==id{"admin"}else if env("TEACHER_IDS","").split(',').any(|s|s.trim()==id.to_string()){"teacher"}else{"student"};
+sqlx::query("INSERT INTO users(id,role) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(role).execute(&a.db).await?;
+let user:User=sqlx::query_as("SELECT * FROM users WHERE id=$1").bind(id).fetch_one(&a.db).await?;
+if !["student","teacher","admin"].contains(&user.role.as_str()) {return Err(denied())}
+req.extensions_mut().insert(user);Ok(next.run(req).await)
+}
+#[derive(Serialize,ToSchema,FromRow)]
+struct Room{name:String,campus:String,floor:i64,capacity:i64,source:String,status:String,people:i64,confidence:f64,seen:i64,fps:f64,detector:String,since:i64}
+#[derive(Serialize,Deserialize,ToSchema,FromRow,Clone)]
+struct Lesson{room:String,weekday:i64,start_min:i64,end_min:i64,subject:String,teacher:String,cohort:String}
+#[derive(Serialize,ToSchema,FromRow)]
+struct Booking{id:i64,room:String,owner:i64,starts:i64,ends:i64,status:String,reason:String,changed:i64,arrived:i64,extended:i64,reminded:i64,warned:i64}
+#[derive(Serialize,ToSchema)]
+struct Dashboard{buildings:Vec<String>,rooms:Vec<Room>,lessons:Vec<Lesson>,busy:Vec<(String,i64,i64)>,user:User,clock:i64,timezone:String}
+const ROOMS:&str="SELECT r.*,c.* FROM room r JOIN camera c ON r.name=c.room ORDER BY r.name";
+const LESSONS:&str="SELECT * FROM schedule_entry WHERE version=(SELECT version FROM guard WHERE id=1)";
+#[utoipa::path(get,path="/api/v1/rooms",responses((status=200,body=Dashboard)))]
+async fn rooms(State(a):State<App>,Extension(user):Extension<User>)->Res<Json<Dashboard>>{
+Ok(Json(Dashboard{buildings:a.config.buildings.clone(),rooms:sqlx::query_as(ROOMS).fetch_all(&a.db).await?,lessons:sqlx::query_as(LESSONS).fetch_all(&a.db).await?,busy:sqlx::query_as("SELECT room,starts,ends FROM booking WHERE status='active' AND ends>$1").bind(now()).fetch_all(&a.db).await?,user,clock:now(),timezone:a.tz.to_string()}))
+}
+async fn seed(a:&Core)->anyhow::Result<()>{
+let mut tx=a.db.begin().await?;
+for (i,b) in a.config.buildings.iter().enumerate(){
+sqlx::query("INSERT INTO building VALUES($1) ON CONFLICT DO NOTHING").bind(b).execute(&mut *tx).await?;
+for j in 1..=a.config.rooms{
+let floor=i as i64+1;
+let name=format!("{b}-{}",floor*100+j);
+sqlx::query("INSERT INTO room VALUES($1,$2,$3,30) ON CONFLICT DO NOTHING").bind(&name).bind(b).bind(floor).execute(&mut *tx).await?;
+sqlx::query("INSERT INTO camera VALUES($1,'simulator','unknown',0,0.0,0,0.0,'none',0) ON CONFLICT DO NOTHING").bind(name).execute(&mut *tx).await?;
+}}
+tx.commit().await?;Ok(())}
+#[derive(OpenApi)]
+#[openapi(paths(rooms),components(schemas(Failure,Booking,Room,Lesson,Dashboard,User)))]
+struct Api;
+#[tokio::main]
+async fn main()->anyhow::Result<()>{
+dotenvy::dotenv().ok();tracing_subscriber::fmt::init();
+let cmd=std::env::args().nth(1).unwrap_or_default();
+if cmd=="schema"{println!("{}",Api::openapi().to_pretty_json()?);return Ok(())}
+sqlx::any::install_default_drivers();
+let db=sqlx::any::AnyPoolOptions::new().max_connections(6).connect(&env("CAMPUS_DB","sqlite://campus.db?mode=rwc")).await?;
+for statement in include_str!("../migrations/001.sql").split(';').filter(|s|!s.trim().is_empty()){sqlx::query(statement).execute(&db).await?;}
+let a=Arc::new(Core{db,token:env("INTERNAL_API_TOKEN",""),tz:env("TIMEZONE","Asia/Almaty").parse()?,config:serde_json::from_str(&std::fs::read_to_string(env("SCENARIOS","config/sim_scenarios.yaml"))?)?});
+seed(&a).await?;
+if cmd=="seed"{return Ok(())}
+anyhow::ensure!(a.token.len()>=24,"INTERNAL_API_TOKEN: минимум 24 символа");
+let private=Router::new().route("/api/v1/rooms",get(rooms)).layer(middleware::from_fn_with_state(a.clone(),auth));
+let router=Router::new().route("/health",get(||async{"ok"})).route("/openapi.json",get(||async{Json(Api::openapi())})).merge(private).with_state(a).layer(tower_http::trace::TraceLayer::new_for_http());
+let l=tokio::net::TcpListener::bind(env("CAMPUS_BIND","127.0.0.1:8090")).await?;
+tracing::info!("http://{}",l.local_addr()?);axum::serve(l,router).await?;Ok(())
+}
