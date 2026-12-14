@@ -20,7 +20,8 @@ from aiogram.types import (
 )
 
 from client import API, Rejected, Settings
-from generated import Dashboard, RequestSlot, Room
+from events import listen
+from generated import Dashboard, Report, RequestSlot, Room
 
 log = structlog.get_logger()
 
@@ -258,6 +259,89 @@ async def handle(
             else "Эта бронь завершена",
             home,
         )
+    if msg.document and not cb:
+        await api.admin(uid)
+        if (msg.document.file_size or 0) > 5000000 or not (
+            msg.document.file_name or ""
+        ).lower().endswith((".xls", ".xlsx")):
+            return await show("Пришлите XLS или XLSX до 5 МБ.")
+        await state.update_data(document=msg.document.file_id)
+        cmd = "import"
+        args = ["preview"]
+    if cmd in ("/apply", "import", "/report"):
+        await api.admin(uid)
+        if cmd == "/report":
+            report = Report.model_validate(await api.request(uid, "schedule/report"))
+        else:
+            mode = "strict" if cmd == "/apply" else args[0]
+            doc = (await state.get_data()).get("document")
+            if not doc:
+                return await show("Сначала отправьте файл.")
+            stream = await bot.download(doc)
+            if not stream:
+                return await show("Не удалось получить файл")
+            report = await api.upload(uid, mode, stream.read())
+            if report.applied:
+                await state.clear()
+        title = "Импорт выполнен" if report.applied else "Расписание не изменено"
+        return await show(
+            f"{title}. Корректных занятий {report.accepted}, ошибок {len(report.errors)}.\\n".replace(
+                "\\n", "\n"
+            )
+            + "\n".join(report.errors),
+            []
+            if report.applied or cmd == "/report"
+            else [
+                ("Заменить неделю", "import strict"),
+                ("Только верные", "import partial"),
+                ("Отмена", "/discard"),
+            ],
+            1,
+        )
+    if cmd == "/rollback":
+        version = await api.request(uid, "schedule/rollback", "POST")
+        return await show(f"Восстановлена версия {version}")
+    if cmd in ("/status", "/logs", "/broadcast", "send_all"):
+        info = await api.admin(uid)
+        if cmd == "/status":
+            return await show(
+                "Rust API доступен\n"
+                + "\n".join(
+                    f"{r.name} · {r.status} · {r.source} · {r.detector} · {r.fps:.1f} fps"
+                    for r in d.rooms
+                )
+            )
+        if cmd == "/logs":
+            return await show(
+                "\n".join(
+                    f"{clock(e.at_time)} {e.kind} {e.room}"
+                    for e in info.events[
+                        : min(100, max(1, int(args[0]) if args else 20))
+                    ]
+                )
+                or "Нет событий"
+            )
+        if cmd == "/broadcast":
+            if not args:
+                return await show("/broadcast текст")
+            await state.update_data(notice=" ".join(args))
+            return await show(
+                "Отправить всем пользователям?\n" + " ".join(args),
+                [("Отправить", "send_all"), ("Нет", "/cancel")],
+            )
+        notice = (await state.get_data()).get("notice")
+        if not notice:
+            return await show("Нет сообщения")
+        await state.clear()
+        delivered = 0
+        for target in info.audience:
+            try:
+                await bot.send_message(target, notice)
+                delivered += 1
+            except Exception as exc:  # noqa: BLE001
+                log.warning("broadcast", error=type(exc).__name__)
+            await asyncio.sleep(0.08)
+        return await show(f"Доставлено {delivered} из {len(info.audience)}")
     if cmd == "sub":
         await api.request(uid, "profile/subscribe/" + args[0], "POST")
         return await show("Сообщу, когда кабинет освободится.", home)
@@ -298,9 +382,12 @@ async def run():
 
     dp.message.register(route)
     dp.callback_query.register(route)
+    worker = asyncio.create_task(listen(api, bot, strings))
     try:
         await dp.start_polling(bot)
     finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
         await api.http.aclose()
 
 
