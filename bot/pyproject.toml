@@ -1,0 +1,13 @@
+[project]
+name="campus-bot"
+version="0.2.0"
+requires-python=">=3.12"
+dependencies=["aiogram>=3.17,<4","httpx","websockets>=14","pydantic-settings","structlog","redis>=5","tzdata"]
+[dependency-groups]
+dev=["pytest","pytest-asyncio","ruff","mypy","datamodel-code-generator","xlsxwriter"]
+[tool.ruff]
+exclude=["generated.py"]
+[tool.mypy]
+check_untyped_defs=true
+[tool.pytest.ini_options]
+asyncio_mode="auto"

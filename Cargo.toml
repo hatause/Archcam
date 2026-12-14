@@ -1,5 +1,6 @@
 [workspace]
-members=["application","telegram"]
+members=["application","telegram","server"]
+default-members=["server"]
 resolver="2"
 [profile.dev]
 debug=0

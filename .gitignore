@@ -5,3 +5,10 @@
 *.dll
 *.exe
 *.log
+*.db*
+.venv/
+__pycache__/
+.*_cache/
+*.sqlite*
+*.cursor
+
