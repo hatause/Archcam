@@ -256,7 +256,9 @@ impl Desk {
             "Открыть табло аудиторий",
             env("CAMPUS_URL", "http://127.0.0.1:8090"),
         );
-        ui.hyperlink_to("Открыть Telegram", "https://t.me/ArchReservation_bot");
+        if let Some(link) = telegram_link() {
+            ui.hyperlink_to("Открыть Telegram", link);
+        }
         ui.add_space(16.);
         body(
             ui,
@@ -264,7 +266,7 @@ impl Desk {
         );
         body(
             ui,
-            "Для Telegram укажите TELOXIDE_TOKEN и свой числовой SUPERUSER_ID в .env. Сохраните файл и перезапустите archCam.",
+            "Для Telegram укажите TELOXIDE_TOKEN и свой числовой SUPERUSER_ID в .env. Для ссылки на бота добавьте его имя в TELEGRAM_BOT_USERNAME. Сохраните файл и перезапустите archCam.",
         );
         #[cfg(windows)]
         if ui.button("Настроить Telegram (.env)").clicked() {

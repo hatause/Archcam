@@ -40,6 +40,44 @@ struct Config {
     steps: Vec<(i64, i64)>,
     sources: std::collections::HashMap<String, String>,
 }
+fn bot_link(username: &str) -> Option<String> {
+    let name = username.trim().strip_prefix('@').unwrap_or(username.trim());
+    if !(5..=32).contains(&name.len())
+        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || !name.to_ascii_lowercase().ends_with("bot")
+    {
+        return None;
+    }
+    Some(format!("https://t.me/{name}"))
+}
+
+fn telegram_link() -> Option<String> {
+    bot_link(&std::env::var("TELEGRAM_BOT_USERNAME").ok()?)
+}
+
+fn board_page(link: Option<String>) -> String {
+    let button = link.map_or_else(String::new, |url| {
+        format!(r#"<a href="{url}">Забронировать в Telegram ↗</a>"#)
+    });
+    include_str!("index.html").replace("<!-- telegram -->", &button)
+}
+
+#[test]
+fn board_only_links_to_configured_bot() {
+    for bad in [
+        "",
+        "user",
+        "12:token",
+        "room_bot/abc",
+        "x\" onclick=\"bot",
+        "я_bot",
+    ] {
+        assert!(!board_page(bot_link(bad)).contains("t.me/"));
+    }
+    assert!(board_page(bot_link(" @Rooms_Bot ")).contains("https://t.me/Rooms_Bot"));
+}
+
 fn now() -> i64 {
     Utc::now().timestamp()
 }
@@ -427,7 +465,7 @@ async fn serve(cmd: &str, ready: impl FnOnce(App)) -> anyhow::Result<()> {
     let router = Router::new()
         .route(
             "/",
-            get(|| async { axum::response::Html(include_str!("index.html")) }),
+            get(|| async { axum::response::Html(board_page(telegram_link())) }),
         )
         .route("/board", get(board))
         .route("/health", get(|| async { "ok" }))
